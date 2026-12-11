@@ -19,6 +19,7 @@ from git_guard.secret_scanner import (
 
 FAKE_AWS = "AKIA" + "Z" * 16
 FAKE_GOOGLE = "AIza" + "S" * 35
+FAKE_GOOGLE_AQ = "AQ" + "." + "Ab3_x-" * 8
 FAKE_OPENAI = "sk-" + "proj-" + "a1B2" * 8
 FAKE_GITHUB = "ghp" + "_" + "x" * 36
 FAKE_PRIVATE_KEY = "-----BEGIN " + "RSA PRIVATE KEY-----"
@@ -30,6 +31,7 @@ FAKE_DB_URL = "postgres://admin:" + "S3cretPass" + "@db.local:5432/app"
     [
         (f'AWS_KEY = "{FAKE_AWS}"', "aws-access-key-id", FAKE_AWS),
         (f"GEMINI_API_KEY={FAKE_GOOGLE}", "google-api-key", FAKE_GOOGLE),
+        (f'key = "{FAKE_GOOGLE_AQ}"', "google-api-key-aq", FAKE_GOOGLE_AQ),
         (f"client = OpenAI(api_key='{FAKE_OPENAI}')", "openai-api-key", FAKE_OPENAI),
         (f"token: {FAKE_GITHUB}", "github-pat", FAKE_GITHUB),
         (FAKE_PRIVATE_KEY, "private-key", FAKE_PRIVATE_KEY),
@@ -52,6 +54,8 @@ def test_scan_line_detects_and_redacts(line: str, rule_id: str, secret: str) -> 
         "postgres://user:<password>@localhost/app",
         "def skip_this(): return 'sk-short'",
         "print('hello world')",
+        "AQ.short_value",
+        "x = obj.AQ.attribute_name",
     ],
 )
 def test_scan_line_ignores_placeholders_and_clean_code(line: str) -> None:
