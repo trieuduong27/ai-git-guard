@@ -77,6 +77,9 @@ class GitGuardConfig(BaseModel):
     max_tokens_per_request: int = Field(default=8000, gt=0)
     min_safety_score: int = Field(default=60, ge=0, le=100)
     block_on_critical: bool = True
+    # strict=True: when a secret is found, skip the LLM call entirely
+    # (default: send the redacted diff to the LLM).
+    strict: bool = False
     rules_file: str = "rules.md"
     ignore_patterns: list[str] = Field(
         default_factory=lambda: list(DEFAULT_IGNORE_PATTERNS)
@@ -133,6 +136,7 @@ def render_default_config_yaml() -> str:
         "max_tokens_per_request: 8000",
         "min_safety_score: 60",
         "block_on_critical: true",
+        "strict: false",
         "rules_file: rules.md",
         "ignore_patterns:",
     ]
