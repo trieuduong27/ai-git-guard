@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import typer
 from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
 
 from git_guard import __version__
 from git_guard.config import (
@@ -22,6 +20,15 @@ from git_guard.git_utils import (
     get_git_diff,
     get_repo_root,
 )
+from git_guard.reporter import (
+    render_batch_plan,
+    render_excluded,
+    render_files,
+    render_header,
+    render_secret_findings,
+)
+from git_guard.secret_scanner import scan_diffs
+from git_guard.token_manager import count_tokens, plan_batches, using_tiktoken
 
 app = typer.Typer(
     name="git-guard",
@@ -63,11 +70,8 @@ def init(
     """Create a default .gitguard.yaml configuration file in the repository root."""
     try:
         repo_root = get_repo_root()
-    except NotAGitRepoError as exc:
-        console.print(f"[bold red]Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
     except GitError as exc:
-        console.print(f"[bold red]Git Error:[/bold red] {exc}")
+        console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
     config_path = repo_root / CONFIG_FILENAME
@@ -78,11 +82,7 @@ def init(
         )
         raise typer.Exit(code=0)
 
-    config_path.write_text(
-        render_default_config_yaml(),
-        encoding="utf-8",
-        newline="\n",
-    )
+    config_path.write_text(render_default_config_yaml(), encoding="utf-8", newline="\n")
     console.print(f"[bold green]Created[/bold green] {config_path}")
 
 
@@ -95,7 +95,7 @@ def check(
         help="Check both staged and unstaged changes (instead of staged only).",
     ),
 ) -> None:
-    """Inspect git diff, filter noise/binary files, and display reviewable changes."""
+    """Scan changes: filter noise, detect secrets locally, and plan token batches."""
     try:
         repo_root = get_repo_root()
         branch = get_current_branch(cwd=repo_root)
@@ -119,58 +119,40 @@ def check(
             )
         raise typer.Exit(code=0)
 
-    parsed_files = parse_diff(raw_diff)
-    result = filter_diffs(parsed_files, config.get_effective_ignore_patterns())
+    # 1-2. Git + Filter layers
+    filtered = filter_diffs(parse_diff(raw_diff), config.get_effective_ignore_patterns())
+    scope = "staged + unstaged (--all)" if all_changes else "staged (--staged)"
+    render_header(console, repo_root, branch, scope)
 
-    mode_label = "staged + unstaged (--all)" if all_changes else "staged (--staged)"
-    console.print(
-        Panel.fit(
-            f"[bold cyan]AI Git Guard[/bold cyan]  •  "
-            f"Repo: [bold]{repo_root.name}[/bold]  •  "
-            f"Branch: [bold green]{branch}[/bold green]  •  "
-            f"Scope: {mode_label}",
-            border_style="cyan",
-        )
-    )
-
-    if not result.included:
+    if not filtered.included:
         console.print(
             "[yellow]All changed files were filtered out (binary or ignored). "
             "Nothing to review.[/yellow]"
         )
-    else:
-        table = Table(title="Reviewable Files", show_lines=False)
-        table.add_column("File", style="bold white", overflow="fold")
-        table.add_column("Status", style="cyan", justify="center")
-        table.add_column("+Added", style="green", justify="right")
-        table.add_column("-Deleted", style="red", justify="right")
+        render_excluded(console, filtered.excluded)
+        raise typer.Exit(code=0)
 
-        total_added = 0
-        total_deleted = 0
-        for item in result.included:
-            total_added += item.additions
-            total_deleted += item.deletions
-            display_path = (
-                f"{item.old_path} -> {item.path}"
-                if item.status == "renamed" and item.old_path
-                else item.path
-            )
-            table.add_row(
-                display_path,
-                item.status,
-                f"+{item.additions}",
-                f"-{item.deletions}",
-            )
+    # 3. Secret Guard layer (offline, always before any LLM call)
+    scan = scan_diffs(filtered.included)
 
-        console.print(table)
+    # 4. Token Manager layer (operates on REDACTED content only)
+    plan = plan_batches(scan.redacted_files, config.max_tokens_per_request)
+    token_counts = {fd.path: count_tokens(fd.diff_content) for fd in scan.redacted_files}
+    skipped_paths = {s.path for s in plan.skipped}
+
+    render_files(console, filtered.included, token_counts, skipped_paths)
+    render_excluded(console, filtered.excluded)
+    render_secret_findings(console, scan.findings)
+    render_batch_plan(console, plan, config.max_tokens_per_request, using_tiktoken())
+
+    if scan.has_secrets and config.strict:
         console.print(
-            f"[bold]Summary:[/bold] {len(result.included)} file(s) ready for review "
-            f"([green]+{total_added}[/green] / [red]-{total_deleted}[/red])."
+            "[bold red]Strict mode:[/bold red] secrets detected — AI review is disabled for this run."
         )
 
-    if result.excluded:
+    if scan.has_secrets and config.block_on_critical:
         console.print(
-            f"[dim]Skipped {len(result.excluded)} file(s): "
-            + ", ".join(f"{f.path} [{f.reason}]" for f in result.excluded)
-            + "[/dim]"
+            "[bold red]✖ Blocked:[/bold red] CRITICAL secret(s) found. "
+            "Remove them (or bypass with [bold]git commit --no-verify[/bold])."
         )
+        raise typer.Exit(code=1)
