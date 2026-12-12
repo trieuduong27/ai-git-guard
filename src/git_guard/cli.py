@@ -20,11 +20,14 @@ from git_guard.git_utils import (
     get_git_diff,
     get_repo_root,
 )
+from git_guard.llm_client import build_review_report, review_batches
 from git_guard.reporter import (
     render_batch_plan,
+    render_dry_run_notice,
     render_excluded,
     render_files,
     render_header,
+    render_review_report,
     render_secret_findings,
 )
 from git_guard.secret_scanner import scan_diffs
@@ -94,8 +97,13 @@ def check(
         "-a",
         help="Check both staged and unstaged changes (instead of staged only).",
     ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Run filtering, secret scan, and token estimation without calling the LLM.",
+    ),
 ) -> None:
-    """Scan changes: filter noise, detect secrets locally, and plan token batches."""
+    """Scan changes: filter noise, detect secrets locally, plan batches, and run AI review."""
     try:
         repo_root = get_repo_root()
         branch = get_current_branch(cwd=repo_root)
@@ -145,14 +153,60 @@ def check(
     render_secret_findings(console, scan.findings)
     render_batch_plan(console, plan, config.max_tokens_per_request, using_tiktoken())
 
+    if dry_run:
+        render_dry_run_notice(console, plan, config)
+        if scan.has_secrets and config.block_on_critical:
+            console.print(
+                "[bold red]✖ Blocked:[/bold red] CRITICAL secret(s) found. "
+                "Remove them (or bypass with [bold]git commit --no-verify[/bold])."
+            )
+            raise typer.Exit(code=1)
+        raise typer.Exit(code=0)
+
+    # 5. LLM Reviewer layer
+    batch_results = []
+    llm_skipped_reason: str | None = None
+
     if scan.has_secrets and config.strict:
+        llm_skipped_reason = "Strict mode is enabled and secrets were detected."
         console.print(
             "[bold red]Strict mode:[/bold red] secrets detected — AI review is disabled for this run."
         )
+    elif not plan.batches:
+        llm_skipped_reason = "All changed files exceeded the per-request token budget."
+    else:
+        batch_label = (
+            "1 request" if len(plan.batches) == 1 else f"{len(plan.batches)} batches"
+        )
+        with console.status(
+            f"[cyan]Reviewing code with {config.provider}/{config.model} ({batch_label})...[/cyan]"
+        ):
+            batch_results = review_batches(plan.batches, config, repo_root=repo_root)
 
-    if scan.has_secrets and config.block_on_critical:
+    # 6. Merge & Render report
+    report = build_review_report(
+        repo_name=repo_root.name,
+        branch_name=branch,
+        config=config,
+        files_checked=len(filtered.included),
+        scan=scan,
+        plan=plan,
+        batch_results=batch_results,
+        llm_skipped_reason=llm_skipped_reason,
+    )
+    render_review_report(console, report, config.min_safety_score)
+
+    if report.critical_count > 0 and config.block_on_critical:
         console.print(
-            "[bold red]✖ Blocked:[/bold red] CRITICAL secret(s) found. "
-            "Remove them (or bypass with [bold]git commit --no-verify[/bold])."
+            "[bold red]✖ Blocked:[/bold red] CRITICAL issue(s) found. "
+            "Fix them (or bypass with [bold]git commit --no-verify[/bold])."
+        )
+        raise typer.Exit(code=1)
+
+    if report.safety_score is not None and report.safety_score < config.min_safety_score:
+        console.print(
+            f"[bold red]✖ Blocked:[/bold red] safety score {report.safety_score}/100 "
+            f"is below minimum threshold ({config.min_safety_score}). "
+            "Address the issues above (or bypass with [bold]git commit --no-verify[/bold])."
         )
         raise typer.Exit(code=1)
