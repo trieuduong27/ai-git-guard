@@ -5,21 +5,31 @@ from __future__ import annotations
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from git_guard.config import GitGuardConfig
 from git_guard.diff_parser import ExcludedFile, FileDiff
+from git_guard.models import ReviewReport, Severity, TokenUsage
 from git_guard.secret_scanner import SecretFinding
 from git_guard.token_manager import BatchPlan
+
+_SEVERITY_STYLES: dict[Severity, str] = {
+    Severity.CRITICAL: "bold white on red",
+    Severity.HIGH: "bold red",
+    Severity.MEDIUM: "bold yellow",
+    Severity.LOW: "cyan",
+}
 
 
 def render_header(console: Console, repo_root: Path, branch: str, scope: str) -> None:
     console.print(
         Panel.fit(
             f"[bold cyan]AI Git Guard[/bold cyan]  •  "
-            f"Repo: [bold]{repo_root.name}[/bold]  •  "
-            f"Branch: [bold green]{branch}[/bold green]  •  "
-            f"Scope: {scope}",
+            f"Repo: [bold]{escape(repo_root.name)}[/bold]  •  "
+            f"Branch: [bold green]{escape(branch)}[/bold green]  •  "
+            f"Scope: {escape(scope)}",
             border_style="cyan",
         )
     )
@@ -50,7 +60,13 @@ def render_files(
         tokens = f"{token_counts.get(item.path, 0):,}"
         if item.path in skipped_paths:
             tokens = f"[yellow]{tokens} (too large)[/yellow]"
-        table.add_row(display_path, item.status, f"+{item.additions}", f"-{item.deletions}", tokens)
+        table.add_row(
+            escape(display_path),
+            item.status,
+            f"+{item.additions}",
+            f"-{item.deletions}",
+            tokens,
+        )
 
     console.print(table)
     console.print(
@@ -63,7 +79,7 @@ def render_excluded(console: Console, excluded: list[ExcludedFile]) -> None:
     if excluded:
         console.print(
             f"[dim]Filtered out {len(excluded)} file(s): "
-            + ", ".join(f"{f.path} [{f.reason}]" for f in excluded)
+            + ", ".join(f"{escape(f.path)} [{escape(f.reason)}]" for f in excluded)
             + "[/dim]"
         )
 
@@ -82,10 +98,10 @@ def render_secret_findings(console: Console, findings: list[SecretFinding]) -> N
     for finding in findings:
         table.add_row(
             finding.severity,
-            finding.file,
+            escape(finding.file),
             str(finding.line) if finding.line is not None else "-",
-            finding.description,
-            finding.masked_preview,
+            escape(finding.description),
+            escape(finding.masked_preview),
         )
     console.print(table)
     console.print(
@@ -109,6 +125,131 @@ def render_batch_plan(console: Console, plan: BatchPlan, max_tokens: int, tiktok
                 )
     for skipped in plan.skipped:
         console.print(
-            f"[yellow]⚠ Skipping AI review of {skipped.path}: "
+            f"[yellow]⚠ Skipping AI review of {escape(skipped.path)}: "
             f"{skipped.tokens:,} tokens exceeds the per-request budget ({plan.budget:,}).[/yellow]"
         )
+
+
+def render_dry_run_notice(
+    console: Console,
+    plan: BatchPlan,
+    config: GitGuardConfig,
+) -> None:
+    batch_count = len(plan.batches)
+    batch_label = f"{batch_count} batch" if batch_count == 1 else f"{batch_count} batches"
+    console.print(
+        Panel.fit(
+            f"[bold cyan]Dry Run Complete[/bold cyan] — stopped before calling LLM "
+            f"([bold]{escape(config.provider)}/{escape(config.model)}[/bold]).\n"
+            f"Estimated diff input: [bold magenta]~{plan.total_tokens:,} tokens[/bold magenta] "
+            f"across [bold]{batch_label}[/bold].\n"
+            f"[dim]Re-run without --dry-run to perform the AI review.[/dim]",
+            border_style="cyan",
+        )
+    )
+
+
+def _format_score(score: int | None, min_safety_score: int) -> tuple[str, str]:
+    if score is None:
+        return "[bold yellow]N/A[/bold yellow]", "yellow"
+    if score >= 80:
+        return f"[bold green]{score}/100[/bold green]", "green"
+    if score >= min_safety_score:
+        return f"[bold yellow]{score}/100[/bold yellow]", "yellow"
+    return f"[bold red]{score}/100[/bold red]", "red"
+
+
+def render_token_usage_footer(
+    console: Console,
+    usage: TokenUsage,
+    *,
+    today_tokens: int | None = None,
+    month_tokens: int | None = None,
+) -> None:
+    if usage.total_tokens <= 0 and usage.input_tokens <= 0 and usage.output_tokens <= 0:
+        return
+
+    parts = [
+        f"Tokens: [bold]{usage.input_tokens:,}[/bold] in + "
+        f"[bold]{usage.output_tokens:,}[/bold] out = "
+        f"[bold magenta]{usage.total_tokens:,}[/bold magenta] total"
+    ]
+    if today_tokens is not None:
+        parts.append(f"Today: {today_tokens:,}")
+    if month_tokens is not None:
+        parts.append(f"Month: {month_tokens:,}")
+    if usage.estimated_cost_usd is not None:
+        parts.append(f"~${usage.estimated_cost_usd:.5f}")
+
+    console.print("[dim]" + " | ".join(parts) + "[/dim]")
+
+
+def render_review_report(
+    console: Console,
+    report: ReviewReport,
+    min_safety_score: int,
+    *,
+    today_tokens: int | None = None,
+    month_tokens: int | None = None,
+) -> None:
+    """Render the merged AI review report, issues table, commit suggestion, and token footer."""
+    score_text, border_color = _format_score(report.safety_score, min_safety_score)
+
+    body_lines = [
+        f"[bold]Safety Score:[/bold] {score_text}  "
+        f"(min threshold: {min_safety_score})  •  "
+        f"[bold]Model:[/bold] {escape(report.provider)}/{escape(report.model)}"
+    ]
+    if report.summary:
+        body_lines.append(f"[bold]Summary:[/bold] {escape(report.summary)}")
+    if report.llm_skipped_reason:
+        body_lines.append(f"[yellow]AI review skipped:[/yellow] {escape(report.llm_skipped_reason)}")
+
+    console.print(
+        Panel(
+            "\n".join(body_lines),
+            title="[bold]AI Review Report[/bold]",
+            border_style=border_color,
+        )
+    )
+
+    for err in report.llm_errors:
+        console.print(f"[bold yellow]⚠ LLM Warning:[/bold yellow] {escape(err)}")
+
+    if report.issues:
+        table = Table(title="Detected Issues", show_lines=True)
+        table.add_column("Severity", justify="center", no_wrap=True)
+        table.add_column("Category", style="bold", no_wrap=True)
+        table.add_column("Location", style="cyan", overflow="fold")
+        table.add_column("Issue", overflow="fold")
+        table.add_column("Suggestion", style="green", overflow="fold")
+
+        for issue in report.issues:
+            style = _SEVERITY_STYLES.get(issue.severity, "white")
+            location = f"{issue.file}:{issue.line}" if issue.line is not None else issue.file
+            table.add_row(
+                f"[{style}] {issue.severity.value} [/{style}]",
+                escape(issue.category.value),
+                escape(location),
+                escape(issue.message),
+                escape(issue.suggestion) if issue.suggestion else "-",
+            )
+        console.print(table)
+    elif not report.llm_errors and not report.llm_skipped_reason:
+        console.print("[bold green]✔ AI Review:[/bold green] no issues found.")
+
+    if report.suggested_commit_message:
+        console.print(
+            Panel.fit(
+                f"[bold green]{escape(report.suggested_commit_message)}[/bold green]",
+                title="Suggested Commit Message",
+                border_style="green",
+            )
+        )
+
+    render_token_usage_footer(
+        console,
+        report.usage,
+        today_tokens=today_tokens,
+        month_tokens=month_tokens,
+    )

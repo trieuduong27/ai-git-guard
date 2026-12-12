@@ -73,8 +73,12 @@ class GitGuardConfig(BaseModel):
     """Validated configuration for AI Git Guard."""
 
     provider: str = "gemini"
-    model: str = "gemini-2.5-flash"
+    model: str = "gemini-3.5-flash-lite"
     max_tokens_per_request: int = Field(default=8000, gt=0)
+    daily_token_budget: int = Field(default=50000, ge=0)
+    monthly_token_budget: int = Field(default=1000000, ge=0)
+    llm_timeout_seconds: int = Field(default=60, gt=0)
+    max_parallel_requests: int = Field(default=4, ge=1, le=16)
     min_safety_score: int = Field(default=60, ge=0, le=100)
     block_on_critical: bool = True
     # strict=True: when a secret is found, skip the LLM call entirely
@@ -132,8 +136,10 @@ def render_default_config_yaml() -> str:
     """Render the default .gitguard.yaml content for `git-guard init`."""
     lines = [
         "provider: gemini",
-        "model: gemini-2.5-flash",
+        "model: gemini-3.5-flash-lite",
         "max_tokens_per_request: 8000",
+        "daily_token_budget: 50000",
+        "monthly_token_budget: 1000000",
         "min_safety_score: 60",
         "block_on_critical: true",
         "strict: false",

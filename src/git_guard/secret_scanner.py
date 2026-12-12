@@ -42,6 +42,12 @@ SECRET_RULES: tuple[SecretRule, ...] = (
         1,
     ),
     SecretRule(
+        "google-api-key-aq",
+        "Google API Key (new AQ. format)",
+        re.compile(r"(?<![A-Za-z0-9_\-.])(AQ\.[A-Za-z0-9_\-]{40,})(?![A-Za-z0-9_\-])"),
+        1,
+    ),
+    SecretRule(
         "openai-api-key",
         "OpenAI API Key",
         re.compile(
