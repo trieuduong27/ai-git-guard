@@ -48,6 +48,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(tmp_path, "config", "user.name", "Test")
     _git(tmp_path, "config", "core.autocrlf", "false")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_GUARD_DB_PATH", str(tmp_path / "test_history.db"))
     monkeypatch.setattr("git_guard.cli.review_batches", _mock_clean_review)
     return tmp_path
 
@@ -58,7 +59,6 @@ def test_check_outside_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     result = runner.invoke(app, ["check"])
     assert result.exit_code == 1
     assert "not inside a Git repository" in result.output
-
 
 def test_check_no_staged_changes(repo: Path) -> None:
     result = runner.invoke(app, ["check"])

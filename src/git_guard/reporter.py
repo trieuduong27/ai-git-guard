@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.markdown import Markdown
+from git_guard.models import AuditRecord, ReviewReport, Severity, TokenUsage
+from git_guard.storage import UsageStats
+
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -250,6 +254,202 @@ def render_review_report(
     render_token_usage_footer(
         console,
         report.usage,
+        today_tokens=today_tokens,
+        month_tokens=month_tokens,
+    )
+
+def render_budget_warning(
+    console: Console,
+    today_tokens: int,
+    month_tokens: int,
+    config: GitGuardConfig,
+) -> None:
+    """Display a warning when daily or monthly token consumption reaches >= 80%."""
+    if config.daily_token_budget > 0:
+        pct = (today_tokens / config.daily_token_budget) * 100
+        if pct >= 100:
+            console.print(
+                f"[bold red]⚠ Daily token budget exceeded:[/bold red] "
+                f"{today_tokens:,} / {config.daily_token_budget:,} ({pct:.0f}%)."
+            )
+        elif pct >= 80:
+            console.print(
+                f"[bold yellow]⚠ Daily token budget warning:[/bold yellow] "
+                f"{today_tokens:,} / {config.daily_token_budget:,} ({pct:.0f}%)."
+            )
+
+    if config.monthly_token_budget > 0:
+        pct = (month_tokens / config.monthly_token_budget) * 100
+        if pct >= 100:
+            console.print(
+                f"[bold red]⚠ Monthly token budget exceeded:[/bold red] "
+                f"{month_tokens:,} / {config.monthly_token_budget:,} ({pct:.0f}%)."
+            )
+        elif pct >= 80:
+            console.print(
+                f"[bold yellow]⚠ Monthly token budget warning:[/bold yellow] "
+                f"{month_tokens:,} / {config.monthly_token_budget:,} ({pct:.0f}%)."
+            )
+
+
+def render_history_table(console: Console, records: list[AuditRecord]) -> None:
+    """Render recent audit logs from SQLite."""
+    if not records:
+        console.print("[yellow]No review history recorded yet.[/yellow]")
+        return
+
+    table = Table(title="AI Git Guard — Review History")
+    table.add_column("ID", style="dim", justify="right")
+    table.add_column("Time", style="cyan", no_wrap=True)
+    table.add_column("Repo", style="bold white")
+    table.add_column("Branch", style="green")
+    table.add_column("Model", style="dim")
+    table.add_column("Score", justify="right")
+    table.add_column("C/H", justify="center")
+    table.add_column("Tokens", style="magenta", justify="right")
+
+    for rec in records:
+        ts = rec.timestamp.replace("T", " ")[:16]
+        if rec.safety_score is None:
+            score_str = "[yellow]N/A[/yellow]"
+        elif rec.safety_score >= 80:
+            score_str = f"[green]{rec.safety_score}[/green]"
+        elif rec.safety_score >= 60:
+            score_str = f"[yellow]{rec.safety_score}[/yellow]"
+        else:
+            score_str = f"[bold red]{rec.safety_score}[/bold red]"
+
+        crit_high = f"{rec.critical_count}/{rec.high_count}"
+        if rec.critical_count > 0:
+            crit_high = f"[bold red]{crit_high}[/bold red]"
+
+        table.add_row(
+            str(rec.id or "-"),
+            ts,
+            escape(rec.repo_name),
+            escape(rec.branch_name),
+            escape(f"{rec.provider}/{rec.model}"),
+            score_str,
+            crit_high,
+            f"{rec.total_tokens:,}",
+        )
+    console.print(table)
+    console.print("[dim]Tip: run `git-guard history --id <ID>` to inspect a full saved report.[/dim]")
+
+
+def _budget_cell(used: int, budget: int) -> str:
+    if budget <= 0:
+        return "[dim]unlimited[/dim]"
+    pct = (used / budget) * 100
+    remaining = max(0, budget - used)
+    color = "red" if pct >= 100 else ("yellow" if pct >= 80 else "green")
+    return f"[{color}]{pct:.1f}%[/{color}] (left: {remaining:,} / {budget:,})"
+
+
+def render_usage_dashboard(
+    console: Console,
+    stats: UsageStats,
+    config: GitGuardConfig,
+    *,
+    repo_filter: str | None = None,
+) -> None:
+    """Render token consumption and budget status."""
+    title = "Token Usage & Budget"
+    if repo_filter:
+        title += f" ({repo_filter})"
+
+    summary_table = Table(title=title)
+    summary_table.add_column("Period", style="bold cyan")
+    summary_table.add_column("Runs", justify="right")
+    summary_table.add_column("Input", justify="right")
+    summary_table.add_column("Output", justify="right")
+    summary_table.add_column("Total Tokens", style="bold magenta", justify="right")
+    summary_table.add_column("Est. Cost", justify="right")
+    summary_table.add_column("Budget Status")
+
+    summary_table.add_row(
+        "Today (UTC)",
+        str(stats.today.runs),
+        f"{stats.today.input_tokens:,}",
+        f"{stats.today.output_tokens:,}",
+        f"{stats.today.total_tokens:,}",
+        f"${stats.today.estimated_cost_usd:.5f}",
+        _budget_cell(stats.today.total_tokens, config.daily_token_budget),
+    )
+    summary_table.add_row(
+        "This Month",
+        str(stats.month.runs),
+        f"{stats.month.input_tokens:,}",
+        f"{stats.month.output_tokens:,}",
+        f"{stats.month.total_tokens:,}",
+        f"${stats.month.estimated_cost_usd:.5f}",
+        _budget_cell(stats.month.total_tokens, config.monthly_token_budget),
+    )
+    summary_table.add_row(
+        "All Time",
+        str(stats.all_time.runs),
+        f"{stats.all_time.input_tokens:,}",
+        f"{stats.all_time.output_tokens:,}",
+        f"{stats.all_time.total_tokens:,}",
+        f"${stats.all_time.estimated_cost_usd:.5f}",
+        "-",
+    )
+    console.print(summary_table)
+
+    if stats.by_repo:
+        repo_table = Table(title="By Repository")
+        repo_table.add_column("Repository", style="bold white")
+        repo_table.add_column("Runs", justify="right")
+        repo_table.add_column("Total Tokens", style="magenta", justify="right")
+        repo_table.add_column("Est. Cost", justify="right")
+        for item in stats.by_repo:
+            repo_table.add_row(
+                escape(item.label),
+                str(item.runs),
+                f"{item.total_tokens:,}",
+                f"${item.estimated_cost_usd:.5f}",
+            )
+        console.print(repo_table)
+
+    if stats.by_model:
+        model_table = Table(title="By Model")
+        model_table.add_column("Model", style="bold white")
+        model_table.add_column("Runs", justify="right")
+        model_table.add_column("Total Tokens", style="magenta", justify="right")
+        model_table.add_column("Est. Cost", justify="right")
+        for item in stats.by_model:
+            model_table.add_row(
+                escape(item.label),
+                str(item.runs),
+                f"{item.total_tokens:,}",
+                f"${item.estimated_cost_usd:.5f}",
+            )
+        console.print(model_table)
+
+
+def render_pr_description(
+    console: Console,
+    markdown: str,
+    usage: TokenUsage,
+    *,
+    raw: bool = False,
+    today_tokens: int | None = None,
+    month_tokens: int | None = None,
+) -> None:
+    """Render the generated Pull Request Markdown description."""
+    if raw:
+        print(markdown)
+    else:
+        console.print(
+            Panel(
+                Markdown(markdown),
+                title="[bold cyan]Generated Pull Request Description[/bold cyan]",
+                border_style="cyan",
+            )
+        )
+    render_token_usage_footer(
+        console,
+        usage,
         today_tokens=today_tokens,
         month_tokens=month_tokens,
     )
