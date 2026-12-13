@@ -273,11 +273,16 @@ def history(
         except Exception as exc:
             console.print(f"[bold red]Error:[/bold red] Failed to parse saved report: {exc}")
             raise typer.Exit(code=1) from exc
+        try:
+            cfg = load_config(repo_root=get_repo_root())
+            min_score = cfg.min_safety_score
+        except (GitError, ConfigError):
+            min_score = 60
         console.print(
             f"[bold cyan]Saved Report #{record.id}[/bold cyan] — "
             f"{record.repo_name} ({record.branch_name}) @ {record.timestamp}"
         )
-        render_review_report(console, report, min_safety_score=60)
+        render_review_report(console, report, min_safety_score=min_score)
         return
 
     records = list_audit_records(limit=limit, repo_name=repo)

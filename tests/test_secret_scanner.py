@@ -106,11 +106,43 @@ def test_scan_diffs_flags_committed_env_file() -> None:
     env_diff = FileDiff(
         path="config/.env",
         status="added",
-        additions=1,
-        diff_content="diff --git a/config/.env b/config/.env\n@@ -0,0 +1 @@\n+DEBUG=1",
+        additions=2,
+        diff_content=(
+            "diff --git a/config/.env b/config/.env\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+DEBUG=1\n"
+            "+JWT_SECRET=my_custom_jwt_secret_value"
+        ),
     )
     result = scan_diffs([env_diff])
     assert [f.rule_id for f in result.findings] == ["env-file"]
+    redacted_content = result.redacted_files[0].diff_content
+    assert "my_custom_jwt_secret_value" not in redacted_content
+    assert "DEBUG=1" not in redacted_content
+    assert REDACTED in redacted_content
+
+
+def test_scan_diffs_redacts_multiline_private_key_body() -> None:
+    end_marker = "-----END " + "RSA PRIVATE KEY-----"
+    body_line = "MIIEpAIBAAKCAQEA7fakeKeyBodyContent1234567890"
+    raw = (
+        "diff --git a/keys/dev.pem b/keys/dev.pem\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/keys/dev.pem\n"
+        "@@ -0,0 +1,4 @@\n"
+        f"+{FAKE_PRIVATE_KEY}\n"
+        f"+{body_line}\n"
+        f"+{end_marker}\n"
+        "+# trailing comment\n"
+    )
+    result = scan_diffs(parse_diff(raw))
+    assert [f.rule_id for f in result.findings] == ["private-key"]
+    redacted = result.redacted_files[0].diff_content
+    assert FAKE_PRIVATE_KEY not in redacted
+    assert body_line not in redacted
+    assert end_marker not in redacted
+    assert "# trailing comment" in redacted
 
 
 @pytest.mark.parametrize(
