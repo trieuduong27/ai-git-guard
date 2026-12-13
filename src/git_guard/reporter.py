@@ -4,19 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rich.markdown import Markdown
-from git_guard.models import AuditRecord, ReviewReport, Severity, TokenUsage
-from git_guard.storage import UsageStats
-
 from rich.console import Console
+from rich.markdown import Markdown
 from rich.markup import escape
 from rich.panel import Panel
+from rich.progress_bar import ProgressBar
 from rich.table import Table
 
 from git_guard.config import GitGuardConfig
 from git_guard.diff_parser import ExcludedFile, FileDiff
-from git_guard.models import ReviewReport, Severity, TokenUsage
+from git_guard.models import AuditRecord, ReviewReport, Severity, TokenUsage
 from git_guard.secret_scanner import SecretFinding
+from git_guard.storage import UsageStats
 from git_guard.token_manager import BatchPlan
 
 _SEVERITY_STYLES: dict[Severity, str] = {
@@ -377,6 +376,15 @@ def render_usage_dashboard(
         _budget_cell(stats.today.total_tokens, config.daily_token_budget),
     )
     summary_table.add_row(
+        "Last 7 Days",
+        str(stats.last_7_days.runs),
+        f"{stats.last_7_days.input_tokens:,}",
+        f"{stats.last_7_days.output_tokens:,}",
+        f"{stats.last_7_days.total_tokens:,}",
+        f"${stats.last_7_days.estimated_cost_usd:.5f}",
+        "-",
+    )
+    summary_table.add_row(
         "This Month",
         str(stats.month.runs),
         f"{stats.month.input_tokens:,}",
@@ -395,6 +403,35 @@ def render_usage_dashboard(
         "-",
     )
     console.print(summary_table)
+
+    # Budget progress bars (yellow >= 80%, red >= 100%)
+    budget_rows: list[tuple[str, int, int]] = []
+    if config.daily_token_budget > 0:
+        budget_rows.append(("Daily Budget", stats.today.total_tokens, config.daily_token_budget))
+    if config.monthly_token_budget > 0:
+        budget_rows.append(("Monthly Budget", stats.month.total_tokens, config.monthly_token_budget))
+
+    if budget_rows:
+        bar_table = Table(title="Budget Progress", box=None, pad_edge=False)
+        bar_table.add_column("Budget", style="bold cyan", no_wrap=True)
+        bar_table.add_column("Progress", width=28)
+        bar_table.add_column("Usage", justify="right", no_wrap=True)
+        for label, used, limit in budget_rows:
+            pct = (used / limit) * 100
+            bar_color = "red" if pct >= 100 else ("yellow" if pct >= 80 else "green")
+            bar = ProgressBar(
+                total=limit,
+                completed=min(used, limit),
+                width=26,
+                complete_style=bar_color,
+                finished_style=bar_color,
+            )
+            bar_table.add_row(
+                label,
+                bar,
+                f"[{bar_color}]{pct:5.1f}%[/{bar_color}] ({used:,} / {limit:,})",
+            )
+        console.print(bar_table)
 
     if stats.by_repo:
         repo_table = Table(title="By Repository")
@@ -425,6 +462,11 @@ def render_usage_dashboard(
                 f"${item.estimated_cost_usd:.5f}",
             )
         console.print(model_table)
+
+    console.print(
+        "[dim]Note: Local statistics tracked by AI Git Guard only "
+        "(excludes tokens consumed by other apps sharing the same API key).[/dim]"
+    )
 
 
 def render_pr_description(

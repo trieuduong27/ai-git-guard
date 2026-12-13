@@ -162,14 +162,42 @@ def _iter_hunk_lines(diff_content: str):
             new_line += 1
 
 
+_PRIVATE_KEY_END_RE = re.compile(
+    r"-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----"
+)
+
+
+def _redact_diff_body_line(raw: str) -> str:
+    """Replace the payload of a diff content line with REDACTED while keeping its +/-/space prefix."""
+    if raw and raw[0] in ("+", "-", " "):
+        return f"{raw[0]}{REDACTED}"
+    return REDACTED
+
+
 def scan_file_diff(file_diff: FileDiff) -> tuple[FileDiff, list[SecretFinding]]:
     """Scan a file diff. Every line (including removed/context) is redacted so it
     never reaches the LLM, but only ADDED lines are reported as findings."""
     findings: list[SecretFinding] = []
     out_lines: list[str] = []
+    in_private_key = False
 
     for raw, line_no, is_added in _iter_hunk_lines(file_diff.diff_content):
+        if raw.startswith("@@ "):
+            in_private_key = False
+            out_lines.append(raw)
+            continue
+
+        if in_private_key:
+            out_lines.append(_redact_diff_body_line(raw))
+            if _PRIVATE_KEY_END_RE.search(raw):
+                in_private_key = False
+            continue
+
         redacted, hits = scan_line(raw)
+        if any(rule.rule_id == "private-key" for rule, _ in hits):
+            if not _PRIVATE_KEY_END_RE.search(raw):
+                in_private_key = True
+
         out_lines.append(redacted)
         if is_added:
             for rule, value in hits:
@@ -206,11 +234,36 @@ def is_sensitive_env_file(path: str) -> bool:
     return not name.endswith(_SAFE_ENV_SUFFIXES)
 
 
+def _redact_entire_env_diff(file_diff: FileDiff) -> FileDiff:
+    """Redact all hunk content lines of a sensitive .env file so no values reach the LLM."""
+    out_lines: list[str] = []
+    in_hunk = False
+    for raw in file_diff.diff_content.splitlines():
+        if raw.startswith("@@ "):
+            in_hunk = True
+            out_lines.append(raw)
+        elif in_hunk:
+            out_lines.append(_redact_diff_body_line(raw))
+        else:
+            out_lines.append(raw)
+
+    return FileDiff(
+        path=file_diff.path,
+        old_path=file_diff.old_path,
+        status=file_diff.status,
+        additions=file_diff.additions,
+        deletions=file_diff.deletions,
+        is_binary=file_diff.is_binary,
+        diff_content="\n".join(out_lines),
+    )
+
+
 def scan_diffs(file_diffs: list[FileDiff]) -> ScanResult:
     """Scan all file diffs and return findings plus redacted copies."""
     result = ScanResult()
     for file_diff in file_diffs:
-        if file_diff.status != "deleted" and is_sensitive_env_file(file_diff.path):
+        sensitive_env = is_sensitive_env_file(file_diff.path)
+        if file_diff.status != "deleted" and sensitive_env:
             result.findings.append(
                 SecretFinding(
                     file=file_diff.path,
@@ -221,6 +274,8 @@ def scan_diffs(file_diffs: list[FileDiff]) -> ScanResult:
                 )
             )
         redacted, findings = scan_file_diff(file_diff)
+        if sensitive_env:
+            redacted = _redact_entire_env_diff(redacted)
         result.redacted_files.append(redacted)
         result.findings.extend(findings)
     return result

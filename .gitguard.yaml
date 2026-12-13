@@ -1,0 +1,20 @@
+provider: gemini
+model: gemini-3.5-flash-lite
+max_tokens_per_request: 8000
+daily_token_budget: 50000
+monthly_token_budget: 1000000
+min_safety_score: 60
+block_on_critical: true
+strict: false
+rules_file: rules.md
+ignore_patterns:
+  - "*.lock"
+  - "package-lock.json"
+  - "dist/*"
+  - "build/*"
+  - "node_modules/*"
+  - "__pycache__/*"
+  - "*.min.js"
+  - "*.min.css"
+  - "*.svg"
+  - "*.png"

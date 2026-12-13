@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from git_guard.models import AuditRecord
@@ -55,6 +55,7 @@ class BreakdownItem:
 @dataclass
 class UsageStats:
     today: PeriodUsage = field(default_factory=PeriodUsage)
+    last_7_days: PeriodUsage = field(default_factory=PeriodUsage)
     month: PeriodUsage = field(default_factory=PeriodUsage)
     all_time: PeriodUsage = field(default_factory=PeriodUsage)
     by_repo: list[BreakdownItem] = field(default_factory=list)
@@ -210,10 +211,11 @@ def get_usage_stats(
     db_path: Path | None = None,
     now: datetime | None = None,
 ) -> UsageStats:
-    """Aggregate today, current-month, and all-time token consumption."""
+    """Aggregate today, last-7-days, current-month, and all-time token consumption."""
     path = init_db(db_path)
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     today_prefix = current.strftime("%Y-%m-%d")
+    seven_days_ago_prefix = (current - timedelta(days=6)).strftime("%Y-%m-%d")
     month_prefix = current.strftime("%Y-%m")
 
     with sqlite3.connect(path) as conn:
@@ -225,6 +227,11 @@ def get_usage_stats(
                 "repo_name = ? AND substr(timestamp, 1, 10) = ?",
                 (repo_name, today_prefix),
             )
+            last_7_days = _query_period(
+                conn,
+                "repo_name = ? AND substr(timestamp, 1, 10) >= ? AND substr(timestamp, 1, 10) <= ?",
+                (repo_name, seven_days_ago_prefix, today_prefix),
+            )
             month = _query_period(
                 conn,
                 "repo_name = ? AND substr(timestamp, 1, 7) = ?",
@@ -235,6 +242,11 @@ def get_usage_stats(
             repo_params: tuple[object, ...] = (repo_name,)
         else:
             today = _query_period(conn, "substr(timestamp, 1, 10) = ?", (today_prefix,))
+            last_7_days = _query_period(
+                conn,
+                "substr(timestamp, 1, 10) >= ? AND substr(timestamp, 1, 10) <= ?",
+                (seven_days_ago_prefix, today_prefix),
+            )
             month = _query_period(conn, "substr(timestamp, 1, 7) = ?", (month_prefix,))
             all_time = _query_period(conn)
             repo_filter_sql = ""
@@ -274,6 +286,7 @@ def get_usage_stats(
 
     return UsageStats(
         today=today,
+        last_7_days=last_7_days,
         month=month,
         all_time=all_time,
         by_repo=[

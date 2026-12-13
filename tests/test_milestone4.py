@@ -90,6 +90,8 @@ def test_storage_save_list_get_and_usage(tmp_path: Path) -> None:
     stats = get_usage_stats(db_path=db_path, now=now)
     assert stats.today.runs == 1
     assert stats.today.total_tokens == 1200
+    assert stats.last_7_days.runs == 1
+    assert stats.last_7_days.total_tokens == 1200
     assert stats.month.runs == 2
     assert stats.month.total_tokens == 1800
     assert len(stats.by_repo) == 2
@@ -103,6 +105,8 @@ def test_install_and_uninstall_pre_commit_hook(repo_with_db: tuple[Path, Path]) 
     raw = hook_path.read_bytes()
     assert b"\r\n" not in raw
     assert HOOK_MARKER.encode() in raw
+    text = raw.decode("utf-8")
+    assert text.index("-m git_guard check") < text.index("command -v git-guard")
 
     # Custom hook should not be overwritten without force=True
     hook_path.write_text("#!/bin/sh\necho custom\n", encoding="utf-8", newline="\n")
@@ -143,6 +147,9 @@ def test_cli_history_and_usage(repo_with_db: tuple[Path, Path]) -> None:
     usage_res = runner.invoke(app, ["usage"])
     assert usage_res.exit_code == 0, usage_res.output
     assert "Today (UTC)" in usage_res.output
+    assert "Last 7 Days" in usage_res.output
+    assert "Budget Progress" in usage_res.output
+    assert "Local statistics tracked by AI Git Guard" in usage_res.output
     assert "950" in usage_res.output
 
 

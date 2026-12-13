@@ -29,7 +29,7 @@ git diff (-U3)
 ### Global / Editable Install (Recommended for Daily Use)
 
 ```powershell
-git clone [https://github.com/trieuduong27/ai-git-guard.git](https://github.com/trieuduong27/ai-git-guard.git)
+git clone https://github.com/trieuduong27/ai-git-guard.git
 cd ai-git-guard
 pip install -e .
 ```
@@ -62,7 +62,7 @@ GEMINI_API_KEY=your_gemini_api_key
 
 # OpenAI (optional)
 # OPENAI_API_KEY=your_openai_api_key
-# OPENAI_BASE_URL=[https://api.openai.com/v1](https://api.openai.com/v1)
+# OPENAI_BASE_URL=https://api.openai.com/v1
 
 # Ollama local models (optional, no API cost)
 # OLLAMA_BASE_URL=http://localhost:11434
